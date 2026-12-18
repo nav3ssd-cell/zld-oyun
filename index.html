@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ZLD 3D Saha Navigasyon Oyunu</title>
+  <script src="https://telegram.org"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    body { background: #0b0f14; color: #fff; font-family: sans-serif; overflow: hidden; width: 100vw; height: 100vh; }
+    canvas#gameCanvas { display: block; width: 100%; height: 100%; }
+
+    /* Üst KKS Seçici & Mesafe Paneli */
+    #topBar {
+      position: fixed; top: 12px; left: 12px; right: 12px;
+      display: flex; justify-content: space-between; align-items: flex-start;
+      pointer-events: none; z-index: 10;
+    }
+    .panel {
+      background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(56, 189, 248, 0.4);
+      border-radius: 12px; padding: 8px 12px; pointer-events: auto; backdrop-filter: blur(6px);
+    }
+    select {
+      background: #1e293b; color: #fff; border: 1px solid #38bdf8;
+      padding: 6px 8px; border-radius: 8px; font-size: 13px; width: 170px;
+    }
+    #distBadge { margin-top: 6px; font-size: 12px; color: #4ade80; font-weight: bold; }
+
+    /* Yuvarlak Canlı Radar (Minimap) */
+    #minimapWrap {
+      width: 115px; height: 115px; border-radius: 50%; overflow: hidden;
+      border: 3px solid #38bdf8; box-shadow: 0 0 15px rgba(56,189,248,0.5);
+      background: #000; position: relative; pointer-events: auto;
+    }
+    #minimapCanvas { width: 100%; height: 100%; display: block; }
+
+    /* Alt Sanal Joystick */
+    #joystickZone {
+      position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%);
+      width: 120px; height: 120px; border-radius: 50%;
+      background: rgba(255, 255, 255, 0.08); border: 2px solid rgba(56, 189, 248, 0.5);
+      touch-action: none; z-index: 10;
+    }
+    #joystickKnob {
+      position: absolute; top: 35px; left: 35px; width: 50px; height: 50px;
+      border-radius: 50%; background: radial-gradient(circle, #38bdf8, #0284c7);
+      box-shadow: 0 0 12px #38bdf8; pointer-events: none;
+    }
+
+    /* Ekipman Bilgi Kartı */
+    #infoCard {
+      position: fixed; bottom: 165px; left: 50%; transform: translateX(-50%);
+      width: 88%; max-width: 360px; background: rgba(15, 23, 42, 0.95);
+      border: 1px solid #4ade80; border-radius: 14px; padding: 12px 16px;
+      display: none; z-index: 20; box-shadow: 0 10px 25px rgba(0,0,0,0.6);
+    }
+    #infoCard h3 { color: #4ade80; font-size: 15px; margin-bottom: 4px; }
+    #infoCard p { font-size: 13px; color: #cbd5e1; line-height: 1.4; }
+  </style>
+</head>
+<body>
+
+<div id="topBar">
+  <div class="panel">
+    <select id="kksSelect">
+      <option value="">🎯 Hedef KKS Seçin...</option>
+    </select>
+    <div id="distBadge">Serbest Gezinti Modu</div>
+  </div>
+  <div id="minimapWrap">
+    <canvas id="minimapCanvas" width="115" height="115"></canvas>
+  </div>
+</div>
+
+<div id="infoCard">
+  <h3 id="cardTitle">Ekipman</h3>
+  <p id="cardDesc">Açıklama</p>
+</div>
+
+<div id="joystickZone">
+  <div id="joystickKnob"></div>
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<script>
+  if (window.Telegram && window.Telegram.WebApp) {
+    window.Telegram.WebApp.expand();
+  }
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+  const miniCanvas = document.getElementById('minimapCanvas');
+  const miniCtx = miniCanvas.getContext('2d');
+
+  function resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  const isoImg = new Image();
+  isoImg.src = 'zld_iso.jpg';
+  const topImg = new Image();
+  topImg.src = 'zld_top.jpg';
+
+  const ekipmanlar = [
+    { kks: "00GBL40BB001", ad: "RO CIP Tankı", desc: "ZLD Ünitesi Güneybatı Arıtma Havuzu", ix: 0.21, iy: 0.62, tx: 0.21, ty: 0.72 },
+    { kks: "00GAD11AC001", ad: "Ana Proses Binası", desc: "Kuzey Bölgesi Ana Ekipman Holü", ix: 0.52, iy: 0.36, tx: 0.52, ty: 0.32 },
+    { kks: "00GBL11AP001", ad: "Besleme Pompa İstasyonu", desc: "Orta Soğutma Kuleleri ve Pompa Binası", ix: 0.46, iy: 0.53, tx: 0.47, ty: 0.62 },
+    { kks: "00ZLD-EAST01", ad: "Doğu Kimyasal Ünitesi", desc: "Güneydoğu Dozajlama ve Filtrasyon Alanı", ix: 0.63, iy: 0.55, tx: 0.65, ty: 0.65 }
+  ];
+
+  const selectEl = document.getElementById('kksSelect');
+  ekipmanlar.forEach((eq, idx) => {
+    const opt = document.createElement('option');
+    opt.value = idx;
+    opt.textContent = `${eq.kks} - ${eq.ad}`;
+    selectEl.appendChild(opt);
+  });
+
+  let player = { x: 0.35, y: 0.65, angle: 0 };
+  let joy = { dx: 0, dy: 0, active: false };
+  let targetIdx = null;
+
+  selectEl.addEventListener('change', (e) => {
+    targetIdx = e.target.value === "" ? null : parseInt(e.target.value);
+    document.getElementById('infoCard').style.display = 'none';
+  });
+
+  const joyZone = document.getElementById('joystickZone');
+  const joyKnob = document.getElementById('joystickKnob');
+
+  function handleJoyMove(clientX, clientY) {
+    const rect = joyZone.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    let dx = clientX - cx;
+    let dy = clientY - cy;
+    const maxR = 40;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxR) {
+      dx = (dx / dist) * maxR;
+      dy = (dy / dist) * maxR;
+    }
+    joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+    joy.dx = dx / maxR;
+    joy.dy = dy / maxR;
+  }
+
+  joyZone.addEventListener('pointerdown', (e) => { joy.active = true; handleJoyMove(e.clientX, e.clientY); });
+  window.addEventListener('pointermove', (e) => { if (joy.active) handleJoyMove(e.clientX, e.clientY); });
+  window.addEventListener('pointerup', () => {
+    joy.active = false; joy.dx = 0; joy.dy = 0;
+    joyKnob.style.transform = `translate(0px, 0px)`;
+  });
+
+  const keys = {};
+  window.addEventListener('keydown', e => keys[e.key] = true);
+  window.addEventListener('keyup', e => keys[e.key] = false);
+
+  function update() {
+    let vx = joy.dx;
+    let vy = joy.dy;
+    if (keys['ArrowUp'] || keys['w']) vy = -1;
+    if (keys['ArrowDown'] || keys['s']) vy = 1;
+    if (keys['ArrowLeft'] || keys['a']) vx = -1;
+    if (keys['ArrowRight'] || keys['d']) vx = 1;
+
+    if (vx !== 0 || vy !== 0) {
+      player.x = Math.max(0.08, Math.min(0.92, player.x + vx * 0.0022));
+      player.y = Math.max(0.22, Math.min(0.75, player.y + vy * 0.0022));
+      player.angle = Math.atan2(vy, vx);
+    }
+
+    const card = document.getElementById('infoCard');
+    const badge = document.getElementById('distBadge');
+
+    if (targetIdx !== null) {
+      const t = ekipmanlar[targetIdx];
+      const d = Math.hypot(t.ix - player.x, t.iy - player.y);
+      const metre = Math.round(d * 450);
+      badge.textContent = `🎯 Hedefe Mesafe: ~${metre} m`;
+
+      if (d < 0.035) {
+        card.style.display = 'block';
+        document.getElementById('cardTitle').textContent = `✅ ${t.kks} — ${t.ad}`;
+        document.getElementById('cardDesc').textContent = t.desc;
+      } else {
+        card.style.display = 'none';
+      }
+    } else {
+      badge.textContent = "Serbest Gezinti Modu";
+    }
+  }
+
+  function draw() {
+    ctx.fillStyle = '#0b0f14';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    if (isoImg.complete && isoImg.naturalWidth > 0) {
+      const mapW = 1900;
+      const mapH = mapW * (isoImg.naturalHeight / isoImg.naturalWidth);
+      const px = player.x * mapW;
+      const py = player.y * mapH;
+      const camX = canvas.width / 2 - px;
+      const camY = canvas.height / 2 - py;
+
+      ctx.drawImage(isoImg, camX, camY, mapW, mapH);
+
+      ekipmanlar.forEach((eq, idx) => {
+        const ex = camX + eq.ix * mapW;
+        const ey = camY + eq.iy * mapH;
+        const isTarget = idx === targetIdx;
+
+        ctx.beginPath();
+        ctx.arc(ex, ey, isTarget ? 12 : 7, 0, Math.PI * 2);
+        ctx.fillStyle = isTarget ? '#22c55e' : '#38bdf8';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#fff';
+        ctx.stroke();
+
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 11px sans-serif';
+        ctx.fillText(eq.kks, ex + 12, ey + 4);
+      });
+
+      if (targetIdx !== null) {
+        const t = ekipmanlar[targetIdx];
+        const ang = Math.atan2(t.iy - player.y, t.ix - player.x);
+        ctx.save();
+        ctx.translate(canvas.width / 2, canvas.height / 2);
+        ctx.rotate(ang);
+        ctx.fillStyle = '#4ade80';
+        ctx.beginPath();
+        ctx.moveTo(38, 0);
+        ctx.lineTo(22, -9);
+        ctx.lineTo(22, 9);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    const cx = canvas.width / 2;
+    const cy = canvas.height / 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 14, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(239, 68, 68, 0.35)';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+    ctx.fillStyle = '#ef4444';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#fff';
+    ctx.stroke();
+
+    miniCtx.fillStyle = '#000';
+    miniCtx.fillRect(0, 0, 115, 115);
+    if (topImg.complete && topImg.naturalWidth > 0) {
+      const mW = 260;
+      const mH = mW * (topImg.naturalHeight / topImg.naturalWidth);
+      const mx = 57.5 - player.x * mW;
+      const my = 57.5 - player.y * mH;
+      miniCtx.drawImage(topImg, mx, my, mW, mH);
+
+      if (targetIdx !== null) {
+        const t = ekipmanlar[targetIdx];
+        miniCtx.beginPath();
+        miniCtx.arc(mx + t.tx * mW, my + t.ty * mH, 4, 0, Math.PI * 2);
+        miniCtx.fillStyle = '#22c55e';
+        miniCtx.fill();
+      }
+
+      miniCtx.beginPath();
+      miniCtx.arc(57.5, 57.5, 4, 0, Math.PI * 2);
+      miniCtx.fillStyle = '#ef4444';
+      miniCtx.fill();
+    }
+
+    update();
+    requestAnimationFrame(draw);
+  }
+  draw();
+</script>
+</body>
+</html>
